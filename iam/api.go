@@ -126,7 +126,8 @@ type Instance interface {
 	// The zero filter, sort and page return every account, oldest first.
 	AccountList(filter AccountListFilter, sort AccountListSort, page Page) (accounts []*Account, total int, err error)
 
-	// AccountRename changes the account's username.
+	// AccountRename changes the account's username. The account's sessions are kept;
+	// TokenVerify reports the new name once IAM's push reaches the framework.
 	AccountRename(accountID, newUsername string) error
 
 	// AccountPhoneUpdate updates the account's bound phone number, verifying the new number via OTP.
@@ -287,9 +288,14 @@ type Instance interface {
 	// What comes back is a ticket, never a token: the channel between the two devices is
 	// usually a URL, deep link or QR code, so the credential must be one that dies in
 	// seconds and can be redeemed exactly once. ticketExpireAt is when the ticket itself
-	// dies; maxExpireAt is the latest instant the delegated session can expire, after
-	// clamping against the parent session's ceiling and the configured maximum — it is the
-	// exact expiry when durationAccess was given, and only a bound when it was not.
+	// dies; maxExpireAt is the latest instant the delegated session can expire. The
+	// configured cap and default lifetime depend on the category of the device that
+	// redeems the ticket, so it is a bound over every category, clamped to the parent
+	// session's ceiling (unless the service decouples delegations from their parent) and
+	// to durationAccess when that was given.
+	//
+	// The delegating session must belong to the calling service; the ticket may be
+	// redeemed by any service the account belongs to (see SessionDelegateRedeem).
 	SessionDelegateCreate(
 		accessToken string,
 		durationAccess time.Duration, wantRefresh bool,
@@ -300,8 +306,14 @@ type Instance interface {
 	// its identity is established — and goes through the same registration, recognition and
 	// device-limit path as an ordinary login.
 	//
+	// The ticket need not come from the calling service: any service the account belongs
+	// to can redeem it, and the session is created on the calling service and follows its
+	// policy. An account that does not belong to the calling service fails with
+	// AccountNotFound, and the ticket is spent.
+	//
 	// The returned state is not necessarily LoginFlowAuthenticated: a delegation taken from
-	// an MFA-unverified session yields an MFA-unverified session, so this may return
+	// an MFA-unverified session yields an MFA-unverified session, evaluated against the
+	// calling service's MFA policy, so this may return
 	// LoginFlowMFAVerify / LoginFlowMFASetup with a flow token, which this device must carry
 	// through the MFA flow itself (AuthFlowMfa*) exactly as a fresh login would.
 	SessionDelegateRedeem(
@@ -326,7 +338,11 @@ type Instance interface {
 	// userClaims is embedded in the new token.
 	TokenRefresh(userClaims string, tokenSet *TokenSet, durationAccess time.Duration) (*TokenSet, error)
 
-	// TokenVerify validates an access token and returns its claims.
+	// TokenVerify validates an access token and returns its claims. A token IAM has
+	// confirmed is answered from a local cache until IAM pushes it for eviction.
+	// username is the account's current name as IAM reports it, not a token claim:
+	// after AccountRename the same token keeps working and reports the new name once
+	// the rename's push arrives.
 	// When mfaNeeded == true, the token is a pre-MFA token; only MFA endpoints should accept it
 	// until the MFA flow (re-entered via AuthFlowResume) upgrades the session.
 	TokenVerify(accessToken string) (mfaNeeded bool, accountID, username, deviceID, userClaims string, err error)

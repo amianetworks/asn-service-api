@@ -233,6 +233,9 @@ const (
 	DeviceCategoryBrowser
 	DeviceCategoryMiniProgram
 	DeviceCategoryPC
+	// DeviceCategoryAgent is a software agent that logs in on the user's behalf, such
+	// as an MCP client. The client product goes in Name/Model/Version, not Type.
+	DeviceCategoryAgent
 )
 
 type DeviceType int
@@ -279,6 +282,11 @@ const (
 	DeviceTypePCLinux
 )
 
+const (
+	DeviceTypeAgentUnknown DeviceType = 1 + iota
+	DeviceTypeAgentMCP
+)
+
 type DeviceOs string
 
 const (
@@ -300,22 +308,51 @@ const (
 	DeviceLanguageZH
 )
 
+// DeviceArch is the CPU architecture of the device. It is optional: the zero value
+// DeviceArchUnspecified means not reported. Any value outside the list is rejected.
+type DeviceArch int
+
+const (
+	DeviceArchUnspecified DeviceArch = iota
+	DeviceArchX86                    // 32-bit x86 (i386 / i686)
+	DeviceArchAMD64                  // x86_64 / amd64
+	DeviceArchARM                    // 32-bit ARM (armv6 / armv7)
+	DeviceArchARM64                  // aarch64 / arm64
+	DeviceArchRISCV64                // riscv64
+	DeviceArchPPC64LE                // 64-bit POWER, little endian
+	DeviceArchPPC64                  // 64-bit POWER, big endian
+	DeviceArchS390X                  // IBM Z
+	DeviceArchMIPS                   // 32-bit MIPS, big endian
+	DeviceArchMIPSLE                 // 32-bit MIPS, little endian
+	DeviceArchMIPS64                 // 64-bit MIPS, big endian
+	DeviceArchMIPS64LE               // 64-bit MIPS, little endian
+	DeviceArchLoong64                // LoongArch64
+)
+
 type Device struct {
 	ID string // uuid
 	DeviceInfo
 }
 
+// DeviceInfo is the device descriptor. Category, Type, OS and Language are required;
+// every other field is optional and empty (zero) means not reported.
 type DeviceInfo struct {
 	Category     DeviceCategory
 	Type         DeviceType
 	OS           DeviceOs
 	Language     DeviceLanguage
-	Name         string
+	Name         string // optional; a re-login keeps a stored non-empty name
 	Model        string
 	SerialNumber string
 	Version      string
 	PushToken    string
 	Metadata     string
+	// OSVersion is the OS version as reported by the device (free text, e.g. "17.4.1").
+	OSVersion string
+	Arch      DeviceArch
+	// Timezone is an IANA time zone name, e.g. "America/Los_Angeles". IAM rejects a
+	// name it does not know, and "Local".
+	Timezone string
 }
 
 // FlowPhase identifies which phase an auth-flow token belongs to. It decides which

@@ -84,8 +84,8 @@ type LogRecord struct {
 	Fields   map[string]any
 }
 
-// LogParser tails files on the nodes carrying one of LabelIDs and parses
-// their lines with grok Patterns.
+// LogParser tails files on the nodes carrying one of LabelIDs (with no label,
+// on every node) and parses their lines with grok Patterns.
 type LogParser struct {
 	ID         string
 	Name       string
