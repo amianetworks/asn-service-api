@@ -29,8 +29,7 @@ type StructuredLogAPI interface {
 	WriteEntityLogs(records []*log.EntityLog) error
 
 	// FindEntityLogs returns the records q selects, newest first, and their
-	// total before paging. page.Limit is 1–500 and page.Offset a multiple of
-	// it.
+	// total before paging. A record list (iam.Page).
 	//
 	// Errors: shared.request.param_invalid (a reserved tag, Stop before
 	// Start, the page).
@@ -55,7 +54,7 @@ type StructuredLogAPI interface {
 	WriteAPILogs(records []*log.APILog) error
 
 	// FindAPILogs returns the API records q selects, newest first, and their
-	// total before paging. Page bounds as FindEntityLogs.
+	// total before paging. A record list (iam.Page).
 	FindAPILogs(q log.APILogQuery, page iam.Page) (records []*log.APILog, total int, err error)
 
 	// CountAPILogs counts the API records q selects.

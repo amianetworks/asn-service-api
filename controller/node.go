@@ -41,8 +41,11 @@ type NodeAPI interface {
 	SetNodeAttributes(nodeID string, attrs NodeAttributes) error
 
 	// NodeRisks returns the risk of nodes the calling service is on (a
-	// super service: any node), by node ID, over every namespace.
+	// super service: any node), by node ID, over the incidents the service
+	// reads: its namespace and the asn ones but those of rules on asn.audit,
+	// as ListIncidents reads them; a super service every namespace. A node
+	// that no longer exists is left out of the result.
 	//
-	// Errors: asn.node.not_found; asn.service.not_super.
+	// Errors: asn.service.not_super.
 	NodeRisks(nodeIDs []string) (map[string]NodeRisk, error)
 }

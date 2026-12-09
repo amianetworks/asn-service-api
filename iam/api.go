@@ -444,6 +444,7 @@ type Instance interface {
 
 	// GroupCreate creates a new group within this service's namespace.
 	// Params groupName and (prefix, suffix) pair are mutually exclusive.
+	// GroupServiceAdmin is refused (shared.request.param_invalid).
 	GroupCreate(groupName, prefix, suffix, metadata string) (string, error)
 
 	// GroupDelete deletes the group.

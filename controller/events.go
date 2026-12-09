@@ -151,7 +151,8 @@ type EventLevelFrom struct {
 
 // EventRule is an event rule. Service is its namespace, the caller when
 // empty. Conditions all hold for an incident to start; GroupBy are the tags
-// an incident is per (NodeID by default for a node item).
+// an incident is per (NodeID by default for a node item). An incident's
+// Detail is what its item declares (CatalogItem.Detail), not the rule's.
 type EventRule struct {
 	ID           string
 	Name         string
@@ -169,13 +170,17 @@ type EventRule struct {
 	LevelFrom    *EventLevelFrom
 	Handling     string
 	ResolveAfter time.Duration
-	Capture      []string
 	// Bound is the service an "asn" rule reads the nodes of; set by ASN to
 	// the caller for a service that is not super.
 	Bound   string
 	Builtin bool // installed from a catalog's DefaultRules; not deleted
-	// Writable: the caller may update, enable or disable the rule.
-	// Deletable: Writable, not Builtin and NotifyRules 0. Read only.
+	// DisplayName and Description are a built-in rule's, by language, from
+	// its DefaultRule; empty for any other rule, whose Name is shown. Read
+	// only.
+	DisplayName, Description map[string]string
+	// Writable: the caller may enable or disable the rule and, unless
+	// Builtin, update it. Deletable: Writable, not Builtin and NotifyRules
+	// 0. Read only.
 	Writable, Deletable bool
 	NotifyRules         int // the notify rules naming the rule; read only
 	CreateTime          time.Time
@@ -220,10 +225,14 @@ type Incident struct {
 	// Resolvable: the caller may close it by hand (ResolveIncident) and it
 	// is open. Read only.
 	Resolvable bool
+	// RuleDisplayName is the rule's EventRule.DisplayName, empty when it
+	// has none.
+	RuleDisplayName map[string]string
 }
 
-// IncidentTotalMax caps the total ListIncidents counts (a total of it is
-// that many or more) and the incidents ExportIncidents writes.
+// IncidentTotalMax caps the total ListIncidents and ListDeliveries count (a
+// total of it is that many or more) and the incidents ExportIncidents
+// writes.
 const IncidentTotalMax = 10000
 
 // IncidentFilter selects incidents.
@@ -394,7 +403,8 @@ type EventsAPI interface {
 	// SetEventRuleEnable turns a rule on or off.
 	SetEventRuleEnable(ruleID string, enable bool) error
 
-	// ListIncidents lists the incidents filter selects, newest first.
+	// ListIncidents lists the incidents filter selects, newest first. A
+	// record list (iam.Page): the total is capped at IncidentTotalMax.
 	//
 	// Errors: shared.request.param_invalid (errMeta.field states or ids) for
 	// an unknown state, more than 1000 IDs or one that is not an incident ID.
@@ -443,7 +453,8 @@ type EventsAPI interface {
 	DeleteNotifyRule(ruleID string) error
 	SetNotifyRuleEnable(ruleID string, enable bool) error
 	// ListDeliveries lists the sends of the notify rules filter selects,
-	// newest first, in a namespace ListNotifyRules reads.
+	// newest first, in a namespace ListNotifyRules reads. A record list
+	// (iam.Page): the total is capped at IncidentTotalMax.
 	ListDeliveries(filter DeliveryFilter, page iam.Page) (dispatches []*Dispatch, total int, err error)
 
 	// ListContactGroups lists the contact groups filter selects.

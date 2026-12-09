@@ -108,6 +108,103 @@ It rejects anything but `vX.Y.0` and a tag that already exists.
 v27.0.0 is not used: its `NotifyOnClose` value did not match the framework.
 Target v27.3.0.
 
+## Moving from v27.9 to v27.10
+
+Accounts, paging, nodes and the event catalog change; every service
+rebuilds and adjusts the calls below.
+
+- **Group filter.** `AccountGroupFilter.Groups` is `[][]string`, an AND of
+  ORs: an account matches when it is in at least one group of every inner
+  list, and in no group of `ExcludeGroups`. `ServiceAdminGroup` is gone: put
+  `iam.GroupServiceAdmin` in an inner list or in `ExcludeGroups`. At most
+  1000 group names per filter; an empty inner list is refused.
+
+  ```go
+  // service admins who are also in "ops" or "noc"
+  f := iam.AccountListFilter{GroupFilter: iam.AccountGroupFilter{
+      Groups: [][]string{{iam.GroupServiceAdmin}, {"ops", "noc"}}}}
+  // what used to be Groups: []string{"ops", "noc"}
+  f = iam.AccountListFilter{GroupFilter: iam.AccountGroupFilter{Groups: [][]string{{"ops", "noc"}}}}
+  ```
+
+- **Paging.** One rule for every `iam.Page`: `Offset` is any row count,
+  `Limit` 0 is no limit, `total` counts before paging. Configuration lists
+  (`AccountList`, `GroupList`, `ListNetworks`, `RootAdminGroupListMembers`,
+  `ListEventRules`, `ListNotifyRules`, `ListContactGroups`) have no cap, so a
+  loop over pages of 500 can become one call with `Limit` 0. Record lists
+  (`ListAuditRecords`, `FindEntityLogs`, `FindAPILogs`, `ListLogs`,
+  `ListIncidents`, `ListDeliveries`) take `Limit` 1–500 (`iam.PageLimitMax`)
+  and keep their caps (`AuditListDepthMax`, `LogTotalMax`,
+  `IncidentTotalMax`); `Offset` no longer has to be a multiple of `Limit`.
+
+- **Node host half.** `CreateNode`, `JoinNode`, `UpgradeNode` and
+  `DeleteNode` answer with a `HostResult`; switch on `Action`:
+
+  ```go
+  switch h := res.Host; h.Action {
+  case ctl.HostActionNone: // nothing to do on the host
+  case ctl.HostActionTask: // ASN runs it: follow h.Task.RequestID in ServiceInfo
+  case ctl.HostActionScript: // hand h.Token.Token to the host; redeem with RedeemScriptToken
+  }
+  ```
+
+  `Token`, `TaskID`, `TaskPending`, `PendingReason` and `RequestID` are gone
+  from `CreateNodeResult` and `DeleteNodeResult` (they are in `Host`).
+  `CreateNode` only creates: a name already in the root's tree fails.
+  `AllowExisting` and `UpdateInfo` are gone; add the service to a node you
+  know by ID with `JoinNode(nodeID, tokenTTLSeconds)`, which also brings back
+  a node `DeleteNode` kept serviceless. `UpgradeNode(nodeID,
+  tokenTTLSeconds)` no longer refuses expected cases: a node that does not
+  run tasks gets `HostActionScript`, an offline or busy node a queued task,
+  an up-to-date node `HostActionNone`; it still refuses a node above the
+  controller's version window (`asn.node.task_unsupported`) and a node other
+  services must move with (`asn.node.upgrade_blocked`). Read
+  `Node.TaskCapable` and `ServiceInfo.UpgradeAvailable` to decide which
+  actions to offer, instead of comparing versions yourself. A queued upgrade
+  and a queued install of your service both stay queued; `PendingTask`
+  shows the install first.
+
+- **Incident detail.** `EventRule.Capture` is gone: declare on each data item
+  the fields and tags that explain its incidents, and every rule on the
+  item, the users' included, carries them in `Incident.Detail`. Leave
+  `Detail` empty for a metric. If your own web API passed a rule's capture
+  through, drop it.
+
+  ```go
+  ctl.CatalogItem{Name: "scan", Demand: ctl.CatalogDemandAlways, Node: true,
+      Fields: []ctl.CatalogItemField{{Name: "problem", Type: ctl.CatalogItemText}, {Name: "count", Type: ctl.CatalogItemNumber}},
+      Tags:   []ctl.CatalogItemField{{Name: "File", Type: ctl.CatalogItemText}},
+      Detail: []string{"problem", "File"}}
+  ```
+
+- **Enum values.** `CatalogItemField.Values` is `[]CatalogEnumValue`, each a
+  `Value` (what rules match) and a `Label` by language (at least one):
+
+  ```go
+  Values: []ctl.CatalogEnumValue{
+      {Value: "high", Label: map[string]string{"zh-CN": "高", "en-US": "High"}},
+      {Value: "low", Label: map[string]string{"zh-CN": "低", "en-US": "Low"}},
+  }
+  ```
+
+  The configuration schema (`CatalogField.Values`) is unchanged.
+
+- **Default rules.** `ServiceCatalog.DefaultRules` is `[]DefaultRule`. Keep
+  `Name` as it was (it identifies the installed rule); add `DisplayName` (at
+  least one language) and, optionally, `Description`; drop `Enable` and
+  `Capture`. Rules and incidents read them back as `EventRule.DisplayName`,
+  `EventRule.Description` and `Incident.RuleDisplayName`, empty for rules
+  your users write. Default rules are now installed enabled; a rule
+  installed disabled before stays disabled. A built-in rule is enabled,
+  disabled or copied, never updated (`EventRule.Writable` says so now).
+
+  ```go
+  DefaultRules: []ctl.DefaultRule{{Name: "scan-found",
+      DisplayName: map[string]string{"zh-CN": "扫描发现问题", "en-US": "Scan found problems"},
+      Item: "scan", Level: ctl.EventLevelHigh,
+      Conditions: []ctl.EventCondition{{Mode: ctl.EventModeThreshold, Field: "count", Op: "gt", Value: 0}}}}
+  ```
+
 ## Moving from v27.7 to v27.8
 
 One change affects the compiled API: `TSRollup` adds the fields `GroupBy`

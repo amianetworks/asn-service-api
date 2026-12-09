@@ -131,6 +131,10 @@ type ASNController interface {
 
 	// GetServiceMetrics returns a provider's data for target and window
 	// (empty: the template's default), checked against its template.
+	// MetricsProviderASN's data for a service that is not super covers its
+	// own view: the nodes it is on, and the incidents ListIncidents reads
+	// with Services ["", "asn"] and NodeIDs those nodes; for a super service
+	// every node and namespace.
 	GetServiceMetrics(provider string, target MetricsTarget, window string) (map[string]any, error)
 
 	// -------------------------------------------------------------------------
@@ -252,7 +256,9 @@ type ASNController interface {
 	// (the target); AuthPermissionDenied (the calling service is not on the
 	// node); ResourceAlreadyExists (the node's name is taken in the target
 	// root network tree; rename and retry); RequestNotSupported (the node has
-	// links, which never cross root networks).
+	// links, which never cross root networks, or a node group of any service
+	// holds the node and the target is outside the subtree of that group's
+	// network).
 	MoveNodeToNetwork(nodeID, targetNetworkID string) error
 
 	// SubscribeNodeStateChanges returns a channel for node changes.
@@ -410,7 +416,11 @@ type ASNController interface {
 	// Member nodes inherit this config unless they have a node-level config override.
 	SetConfigOfNodeGroup(serviceName, nodeGroupID, config string) error
 
-	// AddNodesToNodeGroup adds the specified nodes to the group.
+	// AddNodesToNodeGroup adds the specified nodes to the group. A group holds
+	// only nodes of its network and that network's subnetworks.
+	//
+	// Errors: RequestParamInvalid (a node lies outside the subtree of the
+	// group's network; meta id lists those nodes).
 	AddNodesToNodeGroup(serviceName, nodeGroupID string, nodeIDs []string) error
 
 	// RemoveNodesFromNodeGroup removes the specified nodes from the group.
@@ -418,13 +428,15 @@ type ASNController interface {
 
 	// -------------------------------------------------------------------------
 	// Node Enrollment And Node Tasks
-	// CreateNode, GetInstallToken and DeleteNode each perform their whole
-	// controller-side effect at call time (the node is created, the service is
-	// added, the service is removed, the node is destroyed). The host-side work
-	// still to be done is either a node task the framework runs on the host
-	// itself, or a ScriptToken for a host that cannot run node tasks. Which of
-	// the two is decided only by whether the node registered the task
-	// capability; a refused or failed task never turns into a token.
+	// CreateNode, JoinNode, GetInstallToken and DeleteNode each perform their
+	// whole controller-side effect at call time (the node is created, the
+	// service is added, the service is removed, the node is destroyed).
+	// CreateNode, JoinNode, UpgradeNode and DeleteNode answer the host-side
+	// work still to be done with one HostResult: nothing, a node task the
+	// framework runs on the host itself, or a ScriptToken for a host that
+	// cannot run node tasks. Which of task and script is decided only by
+	// whether the node registered the task capability (Node.TaskCapable); a
+	// queued or failed task never turns into a token.
 	// RedeemScriptToken turns any ScriptToken, whatever call issued it, into
 	// the script bytes; it makes no service-visible change.
 	//
@@ -434,8 +446,8 @@ type ASNController interface {
 	// on the node stay stopped until the node leaves Maintenance. A queued task
 	// is sent when the node can take it.
 	//
-	// Task status: CreateNode and UpgradeNode return a RequestID, which the
-	// calling service follows through ServiceInfo.PendingTask (queued),
+	// Task status: JoinNode and UpgradeNode return a HostTask.RequestID, which
+	// the calling service follows through ServiceInfo.PendingTask (queued),
 	// RunningTask (sent) and LastRequest (ended); the request is over when
 	// LastRequest.RequestID equals it. Status is OK or Failed only; the cause
 	// is for an ASN operator. Another actor's task that restarts the node
@@ -471,9 +483,9 @@ type ASNController interface {
 	//   - an operator unbinds the node's certificate from ASN web, after which a
 	//     fresh install token re-enrolls it under the same node ID;
 	//   - when the calling service is the node's last, DeleteNode (which revokes
-	//     the credential) followed by CreateNode: with DeleteEmptyNode false and
-	//     AllowExisting the node keeps its ID, with DeleteEmptyNode true it is a
-	//     new node. On the same host, run the uninstall script first so the old
+	//     the credential) followed by JoinNode with DeleteEmptyNode false (the
+	//     node keeps its ID), or by CreateNode with DeleteEmptyNode true (a new
+	//     node). On the same host, run the uninstall script first so the old
 	//     certificate is removed.
 	// A service can never do this for a node other services are still on: only
 	// ASN may revoke the credential of a node shared with other services.
@@ -485,34 +497,41 @@ type ASNController interface {
 	// The node is placed under ParentNetworkID (its network path derives from
 	// that placement) with service_names set to the calling service. NodeName
 	// must be unique across the whole root network tree that the parent belongs
-	// to, not only within the parent.
+	// to, not only within the parent: a name already there fails the call and
+	// nothing changes (JoinNode adds the service to a node that exists).
 	//
-	// If a node with NodeName already exists in that tree:
-	//   - without AllowExisting the call fails and nothing changes;
-	//   - with AllowExisting the calling service is added to the existing node's
-	//     service_names (a no-op if it is already there). UpdateInfo controls
-	//     whether the request's Type and Label overwrite the existing node's
-	//     attributes.
-	//
-	// The host half:
-	//   - a node that can run node tasks gets an install task for the calling
-	//     service's deb (TaskID, or TaskPending with PendingReason, and a
-	//     RequestID to follow it); Token is nil, which is normal. The service is
-	//     recorded without loading it; the asnsn the task restarts loads it.
-	//     The task restarts every service on the node; on a node with
-	//     auto-upgrade on that is behind the controller, an automatic upgrade
-	//     and a second restart follow. A result with no task and no token
-	//     means the deb is already installed at the version the controller
-	//     serves, or the call withdrew this service's queued uninstall; the service
-	//     is loaded at once. Repeating CreateNode with AllowExisting for a deb
-	//     that is missing or older queues a new install;
-	//   - any other node gets an install token (ScriptKindInstall). An online
-	//     node is told to load the .so and Init() the service at once, which
-	//     succeeds only if the deb is already on the host; an offline node
-	//     loads it at its next registration. Running the install script puts
-	//     the deb in place, after which asnsn restarts, re-registers and loads
-	//     the service.
+	// The host half is always HostActionScript: a new node has not
+	// registered, so it has no task capability. Running the install script
+	// (ScriptKindInstall) installs asnsn and the deb; asnsn registers and
+	// loads the service.
 	CreateNode(req CreateNodeRequest) (*CreateNodeResult, error)
+
+	// JoinNode adds the calling service to the node nodeID, which exists:
+	// one with other services on it, or one kept serviceless by DeleteNode
+	// (DeleteEmptyNode false). A node the service is already on is a no-op
+	// that answers as below. tokenTTLSeconds is the token's lifetime; see
+	// ScriptToken.ExpiresAt.
+	//
+	// The host half (CreateNodeResult.Host, Created false):
+	//   - HostActionTask on a node that runs node tasks: an install task for
+	//     the calling service's deb, sent or queued, with a RequestID to
+	//     follow. The service is recorded without loading it; the asnsn the
+	//     task restarts loads it. The task restarts every service on the
+	//     node; on a node with auto-upgrade on that is behind the controller,
+	//     an automatic upgrade and a second restart follow. A call while the
+	//     service's install is queued returns that install;
+	//   - HostActionNone when the deb is already at the version the
+	//     controller serves, or the call withdrew this service's queued
+	//     uninstall; the service is loaded at once;
+	//   - HostActionScript on any other node: an install token
+	//     (ScriptKindInstall). An online node is told to load the .so and
+	//     Init() the service at once, which succeeds only if the deb is
+	//     already on the host; an offline node loads it at its next
+	//     registration. Running the install script puts the deb in place,
+	//     after which asnsn restarts, re-registers and loads the service.
+	//
+	// Errors: asn.node.not_found.
+	JoinNode(nodeID string, tokenTTLSeconds int64) (*CreateNodeResult, error)
 
 	// GetInstallToken returns a fresh install token for an EXISTING node the
 	// calling service is already on (in its service_names). Use it to (re)install
@@ -522,9 +541,10 @@ type ASNController interface {
 	//
 	// It changes nothing on the node itself; its only effect is issuing the
 	// token. Tokens issued earlier stay valid until they expire. A node the
-	// calling service is not on is refused; use CreateNode with AllowExisting to
-	// join one. tokenTTLSeconds is the token's lifetime; see
-	// ScriptToken.ExpiresAt.
+	// calling service is not on is refused; use JoinNode to join one. It is
+	// the explicit request for a script on a node whose asnsn cannot take
+	// tasks (broken, reimaged): UpgradeNode on such a node queues a task.
+	// tokenTTLSeconds is the token's lifetime; see ScriptToken.ExpiresAt.
 	GetInstallToken(nodeID string, tokenTTLSeconds int64) (*ScriptToken, error)
 
 	// DeleteNode removes the calling service from the node and starts the
@@ -539,19 +559,20 @@ type ASNController interface {
 	//     revoked (a live node loses its session). DeleteEmptyNode then decides
 	//     the node record: true destroys it (node-group membership and node
 	//     config included); false keeps it, serviceless, and it comes back only
-	//     through CreateNode with AllowExisting.
+	//     through JoinNode.
 	//
-	// The host half:
-	//   - when other services remain on a node that can run node tasks, an
-	//     uninstall task purges the calling service's deb (TaskID, or
-	//     TaskPending with PendingReason); Token is nil, which is normal. The
-	//     task restarts every service on the node; on a node in Maintenance the
-	//     other services stay stopped until it leaves Maintenance. The removal
+	// The host half (DeleteNodeResult.Host):
+	//   - HostActionTask when other services remain on a node that runs node
+	//     tasks: an uninstall task, sent or queued, purges the calling
+	//     service's deb; the HostTask has no RequestID. The service's queued
+	//     upgrade on the node, if any, is dropped. The task restarts every
+	//     service on the node; on a node in Maintenance the other services
+	//     stay stopped until it leaves Maintenance. The removal
 	//     is fire-and-forget for the calling service: it is off the node when
 	//     the call returns and sees neither the task nor its outcome; an ASN
 	//     operator sees and retries a failed purge;
-	//   - otherwise (the calling service was the node's last, or the node
-	//     cannot run node tasks) the result carries an uninstall token
+	//   - HostActionScript otherwise (the calling service was the node's
+	//     last, or the node cannot run node tasks): an uninstall token
 	//     (ScriptKindUninstall). It stays redeemable even when the node was
 	//     destroyed. The service may discard it if the host does not need
 	//     cleaning up; the removal above has already taken effect either way.
@@ -561,25 +582,38 @@ type ASNController interface {
 	DeleteNode(req DeleteNodeRequest) (*DeleteNodeResult, error)
 
 	// UpgradeNode upgrades asnsn and the calling service's deb on the node to
-	// the versions this controller serves, from the configured APT sources,
-	// and returns once the node task is sent, with the requestID to follow in
-	// ServiceInfo.RunningTask and LastRequest. The node restarts asnsn, which
-	// restarts every service on it, and registers again on the new versions.
-	// A node below the controller's version window leaves Maintenance on
-	// success.
+	// the versions this controller serves, from the configured APT sources.
+	// The node restarts asnsn, which restarts every service on it, and
+	// registers again on the new versions. A node below the controller's
+	// version window leaves Maintenance on success. tokenTTLSeconds is the
+	// lifetime of a returned token; see ScriptToken.ExpiresAt.
+	// ServiceInfo.UpgradeAvailable tells beforehand whether the answer would
+	// be other than HostActionNone.
 	//
-	// Refused, with nothing sent:
+	// Checked in this order; the first that applies answers:
 	//   - AuthPermissionDenied: the calling service is not on the node;
-	//   - asn.node.task_unsupported: the node cannot run node tasks,
-	//     or is above the controller's version window;
-	//   - asn.node.connect_failed: the node is not connected;
-	//   - asn.node.up_to_date: nothing would change;
-	//   - asn.node.upgrade_blocked: other services on the node must
-	//     move to a new line with it; an ASN operator upgrades the whole node;
-	//   - asn.node.task_in_progress: a node task is in flight;
-	//   - ResourceLimitReached: the controller's concurrency limit, which
-	//     automatic and fleet upgrades share; repeat the call.
-	UpgradeNode(nodeID string) (requestID string, err error)
+	//   - asn.node.task_unsupported: the node is above the controller's
+	//     version window (an install script cannot help either);
+	//   - asn.node.upgrade_blocked: other services on the node must move to a
+	//     new line with it; an ASN operator upgrades the whole node;
+	//   - HostActionNone: no version the controller serves for asnsn or the
+	//     calling service's deb is newer than the one the node last
+	//     registered;
+	//   - HostActionScript: the node does not run node tasks; an install
+	//     token (ScriptKindInstall), which installs or upgrades;
+	//   - HostActionTask, queued with PendingReasonOffline: the node is not
+	//     connected; the upgrade is sent when it registers;
+	//   - HostActionTask, queued with PendingReasonBusy: a node task is in
+	//     flight, or the controller's task limit is reached;
+	//   - HostActionTask, sent, with TaskID.
+	//
+	// A queued upgrade is the calling service's own entry: it never replaces
+	// and is never replaced by its queued install, and is sent after that
+	// install ended and the node registered again. A call while it is queued
+	// returns it. Before it is sent it is checked again: with nothing newer
+	// it ends OK without a TaskID, refused it ends Failed without a TaskID,
+	// in LastRequest. It has no withdraw call; DeleteNode drops it.
+	UpgradeNode(nodeID string, tokenTTLSeconds int64) (*HostResult, error)
 
 	// SetNodeAutoUpgrade turns automatic upgrade of the node on or off. With it
 	// on, whenever the node is inside the controller's version window or below

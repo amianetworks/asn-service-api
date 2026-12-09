@@ -74,6 +74,12 @@ type Node struct {
 	Managed bool
 	Info    *commonapi.NodeInfo
 
+	// TaskCapable is true when the node runs node tasks (it registered the
+	// task capability): JoinNode, UpgradeNode and DeleteNode then do the
+	// host half as a task, otherwise as a script.
+	// Computed when read; no event announces a change of it alone.
+	TaskCapable bool
+
 	// AutoUpgrade is the node's auto-upgrade switch; see
 	// ASNController.SetNodeAutoUpgrade. It belongs to the node, not to the
 	// calling service.
@@ -101,8 +107,18 @@ type ServiceInfo struct {
 	ConfigSource commonapi.ServiceSource
 	ConfigOps    []ConfigOp
 
+	// UpgradeAvailable is true when UpgradeNode would answer HostActionTask
+	// or HostActionScript now: the node is not above the controller's version
+	// window, no other service blocks it, and a version the controller serves
+	// for asnsn or the calling service's deb is newer than the one the node
+	// last registered. Computed when read; no event announces a change of it
+	// alone, so read it when deciding which actions to offer.
+	UpgradeAvailable bool
+
 	// PendingTask is the calling service's queued change on the node that is
-	// not sent yet (an install of its deb), with PendingReason; nil when none.
+	// not sent yet, with PendingReason; nil when none. The service may have
+	// an install and an upgrade queued at once; PendingTask shows the one
+	// sent first, the install.
 	PendingTask *NodeTask
 	// RunningTask is the node task in flight on the node when it restarts
 	// asnsn; nil otherwise.
@@ -142,9 +158,8 @@ const (
 // requests that has not been sent yet. Another actor's task carries no
 // RequestID and names no actor, service, or package.
 type NodeTask struct {
-	// RequestID is the calling service's request (CreateNodeResult.RequestID,
-	// the requestID UpgradeNode returns); empty when another actor caused the
-	// task.
+	// RequestID is the calling service's request (HostTask.RequestID);
+	// empty when another actor caused the task.
 	RequestID string
 	// TaskID is the node task; empty while the request is queued, or when it
 	// ended without a task.
@@ -331,29 +346,19 @@ type LicenseInfo struct {
 	Contents map[string]string
 }
 
-// CreateNodeRequest creates a node for the calling service or, with
-// AllowExisting, adds the calling service to a node that already exists with
-// NodeName in the parent's root network tree.
+// CreateNodeRequest creates a node for the calling service. To add the
+// service to a node that exists, use ASNController.JoinNode.
 type CreateNodeRequest struct {
 	// ParentNetworkID is the network the node is placed under; the node's
 	// network path derives from it. Required.
 	ParentNetworkID string
 	// NodeName identifies the node; it is unique across the parent's whole root
-	// network tree and is the key AllowExisting matches on. Required.
+	// network tree, and a name already there fails the call. Required.
 	NodeName string
 	// Type is the node's hardware/logical role, e.g. NodeTypeServer or
 	// NodeTypeAppliance.
 	Type  commonapi.NodeType
 	Label string
-	// AllowExisting turns a NodeName collision from an error into "add the
-	// calling service to that node"; see ASNController.CreateNode.
-	AllowExisting bool
-	// UpdateInfo applies only when AllowExisting matched an existing node: true
-	// overwrites that node's Type and Label with the request's, false leaves them
-	// unchanged. Type and Label are node-level and shared by every service on the
-	// node, so an overwrite affects the other services too. A newly created node
-	// always takes the request's Type and Label, regardless of UpdateInfo.
-	UpdateInfo bool
 	// TokenTTLSeconds is the lifetime of the returned install token; see
 	// ScriptToken.ExpiresAt.
 	TokenTTLSeconds int64
@@ -369,29 +374,50 @@ const (
 	PendingReasonBusy        PendingReason = "busy"        // another task runs on the node, or the controller's task limit is reached
 )
 
-// CreateNodeResult is returned by CreateNode. It carries exactly one of a
-// task (TaskID, or TaskPending with PendingReason) and a Token, or none of
-// them when the calling service's deb is already installed at the version
-// the controller serves.
+// HostAction is how the host half of a call is done.
+type HostAction string
+
+const (
+	HostActionNone   HostAction = "none"   // nothing to do on the host
+	HostActionTask   HostAction = "task"   // ASN runs a node task on the host, sent or queued (HostResult.Task)
+	HostActionScript HostAction = "script" // a script is run on the host (HostResult.Token)
+)
+
+// HostTask is the node task of a HostResult.
+type HostTask struct {
+	// RequestID identifies the request in ServiceInfo.PendingTask,
+	// RunningTask and LastRequest, from queue to result: the request is over
+	// when LastRequest.RequestID equals it. A call that finds the calling
+	// service's request of the same kind still queued returns that request's
+	// ID. Empty for DeleteNode, whose removal is fire-and-forget.
+	RequestID string
+	// TaskID is the node task; empty while the request is queued.
+	TaskID string
+	// PendingReason says why the request is queued; empty when it was sent.
+	PendingReason PendingReason
+}
+
+// HostResult is how the host half of CreateNode, JoinNode, UpgradeNode and
+// DeleteNode is done: Task is set for HostActionTask, Token for
+// HostActionScript, neither for HostActionNone. Whether a node runs tasks
+// alone decides between a task and a script (Node.TaskCapable); a queued or
+// failed task never turns into a token.
+type HostResult struct {
+	Action HostAction
+	Task   *HostTask
+	Token  *ScriptToken
+}
+
+// CreateNodeResult is returned by CreateNode and JoinNode.
 type CreateNodeResult struct {
 	NodeID string
-	// Created is true when a new node was created, false when AllowExisting
-	// matched an existing node.
+	// Created is true for CreateNode, false for JoinNode.
 	Created bool
-	// Token is the node's install token (ScriptKindInstall); nil when the node
-	// can run node tasks.
-	Token *ScriptToken
-	// TaskID is the node task that installs the calling service's deb, when it
-	// was sent at once.
-	TaskID string
-	// TaskPending is true when that task is queued; PendingReason says why.
-	TaskPending   bool
-	PendingReason PendingReason
-	// RequestID identifies the install in ServiceInfo.PendingTask,
-	// RunningTask and LastRequest, from queue to result; set whenever there is
-	// a task, sent or queued. A call that joins the calling service's queued
-	// install returns that install's id.
-	RequestID string
+	// Host is the install of asnsn and the calling service's deb: always a
+	// script (ScriptKindInstall) for CreateNode; for JoinNode a script for a
+	// node that does not run tasks, a task for one that does, none when the
+	// deb is already at the version the controller serves.
+	Host HostResult
 }
 
 // DeleteNodeRequest removes the calling service from a node; see
@@ -420,15 +446,10 @@ type DeleteNodeResult struct {
 	// NodeDeleted is true when the node record was destroyed (LastService and
 	// DeleteEmptyNode were both true).
 	NodeDeleted bool
-	// Token is the uninstall token (ScriptKindUninstall); nil when the node
-	// can run node tasks and the calling service was not its last.
-	Token *ScriptToken
-	// TaskID is the node task that purges the calling service's deb, when it
-	// was sent at once.
-	TaskID string
-	// TaskPending is true when that task is queued; PendingReason says why.
-	TaskPending   bool
-	PendingReason PendingReason
+	// Host is the removal of the calling service's deb: a task (without a
+	// RequestID) when other services remain on a node that runs tasks,
+	// otherwise a script (ScriptKindUninstall).
+	Host HostResult
 }
 
 // ScriptKind is what a ScriptToken, and the Script it redeems to, does on the

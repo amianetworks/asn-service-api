@@ -44,10 +44,12 @@ func validCatalog() *ServiceCatalog {
 		Grouping: CatalogGroupingNone,
 		Items: []CatalogItem{{Name: "scan", Demand: CatalogDemandAlways, Node: true,
 			Fields: []CatalogItemField{{Name: "found", Type: CatalogItemNumber}},
-			Tags:   []CatalogItemField{{Name: "Kind", Type: CatalogItemEnum, Values: []string{"a", "b"}}}}},
+			Tags: []CatalogItemField{{Name: "Kind", Type: CatalogItemEnum,
+				Values: []CatalogEnumValue{{Value: "a", Label: zh("甲")}, {Value: "b", Label: zh("乙")}}}},
+			Detail: []string{"Kind", "found"}}},
 		Audit: &AuditCatalog{EventTypes: []AuditEventType{{Type: "svc.scan"}},
 			Operations: []AuditOperation{{Code: 1, EventType: "svc.scan"}}, TagKeys: []AuditTagKey{tagKey("Role", AuditTagValue{Value: "admin", Names: zh("管理员")}), tagKey("Kind_2")}},
-		DefaultRules: []EventRule{{Name: "found", Item: "scan", Level: EventLevelHigh,
+		DefaultRules: []DefaultRule{{Name: "found", DisplayName: zh("发现"), Item: "scan", Level: EventLevelHigh,
 			Conditions: []EventCondition{{Mode: EventModeThreshold, Field: "found", Op: "gt", Value: 0}}}},
 	}
 }
@@ -99,10 +101,21 @@ func TestValidateServiceCatalog(t *testing.T) {
 				c.Audit.TagKeys[0].Values = append(c.Audit.TagKeys[0].Values, AuditTagValue{Value: fmt.Sprint(i), Names: zh("值")})
 			}
 		},
-		"rule with root":     func(c *ServiceCatalog) { c.DefaultRules[0].RootID = "r" },
-		"rule with nodes":    func(c *ServiceCatalog) { c.DefaultRules[0].Nodes = []Ref{{ID: "n"}} },
-		"rule with label":    func(c *ServiceCatalog) { c.DefaultRules[0].Label = &Ref{ID: "l"} },
-		"platform node item": func(c *ServiceCatalog) { c.Items[0].Platform = true },
+		"enum value empty":   func(c *ServiceCatalog) { c.Items[0].Tags[0].Values[0].Value = "" },
+		"enum value twice":   func(c *ServiceCatalog) { c.Items[0].Tags[0].Values[1].Value = "a" },
+		"enum value no name": func(c *ServiceCatalog) { c.Items[0].Tags[0].Values[0].Label = map[string]string{"en-US": ""} },
+		"detail undeclared":  func(c *ServiceCatalog) { c.Items[0].Detail = []string{"lost"} },
+		"detail twice":       func(c *ServiceCatalog) { c.Items[0].Detail = []string{"found", "found"} },
+		"detail reserved":    func(c *ServiceCatalog) { c.Items[0].Detail = []string{"NodeID"} },
+		"detail count": func(c *ServiceCatalog) {
+			for i := 0; i <= CatalogItemDetailMax; i++ {
+				c.Items[0].Fields = append(c.Items[0].Fields, CatalogItemField{Name: fmt.Sprint("f", i), Type: CatalogItemText})
+				c.Items[0].Detail = append(c.Items[0].Detail, fmt.Sprint("f", i))
+			}
+		},
+		"rule no display name": func(c *ServiceCatalog) { c.DefaultRules[0].DisplayName = nil },
+		"rule name twice":      func(c *ServiceCatalog) { c.DefaultRules = append(c.DefaultRules, c.DefaultRules[0]) },
+		"platform node item":   func(c *ServiceCatalog) { c.Items[0].Platform = true },
 		"rule platform cond node": func(c *ServiceCatalog) {
 			r := &platformRule(c).DefaultRules[0]
 			r.Conditions = append(r.Conditions, EventCondition{Item: "scan", Mode: EventModeThreshold, Field: "found", Op: "gt", Value: 0})
@@ -112,8 +125,6 @@ func TestValidateServiceCatalog(t *testing.T) {
 			r := &c.DefaultRules[0]
 			r.Conditions = append(r.Conditions, EventCondition{Item: "license", Mode: EventModeThreshold, Field: "usage", Op: "gt", Value: 0})
 		},
-		"rule other ns":     func(c *ServiceCatalog) { c.DefaultRules[0].Service = "asn" },
-		"rule own ns named": func(c *ServiceCatalog) { c.DefaultRules[0].Service = "svc" },
 		"rule qualified":    func(c *ServiceCatalog) { c.DefaultRules[0].Item = "svc.scan" },
 		"rule no condition": func(c *ServiceCatalog) { c.DefaultRules[0].Conditions = nil },
 		"rule item":         func(c *ServiceCatalog) { c.DefaultRules[0].Item = "other" },

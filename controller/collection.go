@@ -60,6 +60,10 @@ const (
 	LogItemNGFWBehavior = "asn.ngfw_behavior"
 )
 
+// LogTotalMax caps the total ListLogs counts: a total of it is that many
+// lines or more.
+const LogTotalMax = 10000
+
 // LogQuery selects log records of one item.
 type LogQuery struct {
 	Item              string
@@ -170,7 +174,10 @@ type CaptureSettings struct {
 // CollectionAPI reads framework collected data and sets the collection of
 // nodes. Errors common to the methods: asn.node.not_found;
 // asn.service.not_super (a node the caller is not on);
-// shared.request.param_invalid; shared.system.unavailable.
+// shared.request.param_invalid; shared.system.unavailable. A method over a
+// list of nodes (HostMetrics, HostMetricSeries, ListLogs by NodeIDs) leaves
+// out a node that no longer exists instead of failing; none left reads
+// nothing.
 type CollectionAPI interface {
 	// HostMetrics returns the latest samples of item for nodes.
 	HostMetrics(nodeIDs []string, item string) ([]HostSample, error)
@@ -179,7 +186,9 @@ type CollectionAPI interface {
 	// sampling interval, at most 1000 per series).
 	HostMetricSeries(nodeIDs []string, item string, fields []string, fn string, start, stop time.Time) ([]HostSeries, time.Duration, error)
 
-	// ListLogs lists the log records q selects, newest first.
+	// ListLogs lists the log records q selects, newest first. A record list
+	// (iam.Page): the total is capped at LogTotalMax, read as "that many or
+	// more".
 	ListLogs(q LogQuery, page iam.Page) (records []*LogRecord, total int, err error)
 	// ListLogParsers lists the log parsers (super services only write them).
 	ListLogParsers() ([]*LogParser, error)

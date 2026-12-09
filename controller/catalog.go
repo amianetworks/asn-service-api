@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The service catalog: what a service declares so that ASN, ASN Web and
@@ -91,9 +92,20 @@ type CatalogItemField struct {
 	Name   string
 	Type   string // number, enum, text; a tag is enum or text, empty for text
 	Unit   string
-	Values []string
+	Values []CatalogEnumValue // enum
 	Label  map[string]string
 }
+
+// CatalogEnumValue is a value of an enum field or tag. Rules name Value;
+// pages show Label, the display names by language (zh-CN, en-US), at least
+// one. Value is set and unique in the field.
+type CatalogEnumValue struct {
+	Value string
+	Label map[string]string
+}
+
+// CatalogItemDetailMax bounds CatalogItem.Detail.
+const CatalogItemDetailMax = 16
 
 // CatalogItem is a data item: the points of measurement a service writes
 // with WriteEventPoints. Name is the source, not empty and with no '.';
@@ -103,6 +115,14 @@ type CatalogItemField struct {
 // new field name. When the service is loaded, an enabled rule of its
 // namespace that reads an item, field, tag or enum value no longer
 // declared is disabled.
+//
+// Detail names the fields and tags, declared in Fields or Tags, that an
+// incident of any rule on the item carries in Incident.Detail, copied from
+// the point that raised it, in display order: what explains the incident
+// (a log message, a scanned file). At most CatalogItemDetailMax; empty for
+// an item whose value and group already explain it (a metric). Changing it
+// changes the detail of every rule on the item from the next load; incidents
+// raised before keep theirs.
 type CatalogItem struct {
 	Name   string
 	Demand string
@@ -112,6 +132,7 @@ type CatalogItem struct {
 	Platform bool
 	Fields   []CatalogItemField
 	Tags     []CatalogItemField
+	Detail   []string
 	Label    map[string]string
 }
 
@@ -123,7 +144,7 @@ type ServiceCatalog struct {
 	Items         []CatalogItem
 	PacketCapture bool
 	Audit         *AuditCatalog
-	// DefaultRules are event rules ASN installs, disabled and built in, in
+	// DefaultRules are event rules ASN installs, enabled and built in, in
 	// the service's namespace: a rule on a Platform item once for the
 	// platform (commonapi.PlatformScope) while the service is loaded,
 	// whether or not it has nodes; any other rule in each root network of
@@ -132,9 +153,31 @@ type ServiceCatalog struct {
 	// the declaration, by name: each time the service is loaded, a changed
 	// rule is updated in place (its ID and enable kept), a rule no longer
 	// declared is deleted, with it a notify rule that names only it; only
-	// its enable is changed otherwise. A default rule's Service and RootID
-	// are empty; its Item and Conditions[].Item are names of Items.
-	DefaultRules []EventRule
+	// its enable is changed otherwise, by an operator or a service. A rule
+	// installed disabled before stays disabled.
+	DefaultRules []DefaultRule
+}
+
+// DefaultRule is a built-in event rule a catalog declares. Name is the
+// rule's identity across versions: unique in the catalog, kept when the
+// rule changes, shown only where no DisplayName is. DisplayName (at least
+// one language) and Description (optional) are display names by language
+// (zh-CN, en-US); EventRule.DisplayName, EventRule.Description and
+// Incident.RuleDisplayName return them. Item and Conditions[].Item are
+// names of the catalog's Items; the rest is as on EventRule, covering every
+// device. The incident detail is the item's (CatalogItem.Detail).
+type DefaultRule struct {
+	Name         string
+	DisplayName  map[string]string
+	Description  map[string]string
+	Item         string
+	Filters      []EventTagFilter
+	Conditions   []EventCondition
+	GroupBy      []string
+	Level        string
+	LevelFrom    *EventLevelFrom
+	Handling     string
+	ResolveAfter time.Duration
 }
 
 // Item returns the item of a name, nil when it is not declared.
@@ -252,6 +295,17 @@ func ValidateServiceCatalog(c *ServiceCatalog) error {
 					if len(f.Values) == 0 {
 						return catalogInvalid(fp, "an enum has values")
 					}
+					values := map[string]bool{}
+					for k, v := range f.Values {
+						vp := fmt.Sprintf("%s.values[%d]", fp, k)
+						switch {
+						case v.Value == "" || values[v.Value]:
+							return catalogInvalid(vp, "a value is set and unique")
+						case !hasName(v.Label):
+							return catalogInvalid(vp, "a value has a display name")
+						}
+						values[v.Value] = true
+					}
 				default:
 					if kind == "tags" && f.Type == "" {
 						continue
@@ -263,6 +317,20 @@ func ValidateServiceCatalog(c *ServiceCatalog) error {
 				}
 			}
 		}
+		if len(it.Detail) > CatalogItemDetailMax {
+			return catalogInvalid(path+".detail", fmt.Sprintf("at most %d names", CatalogItemDetailMax))
+		}
+		detail := map[string]bool{}
+		for j, name := range it.Detail {
+			dp := fmt.Sprintf("%s.detail[%d]", path, j)
+			switch {
+			case names[name] == "":
+				return catalogInvalid(dp, name+" is not a declared field or tag")
+			case detail[name]:
+				return catalogInvalid(dp, name+" is named twice")
+			}
+			detail[name] = true
+		}
 	}
 	if err := validateAuditCatalog(c.Audit); err != nil {
 		return err
@@ -273,10 +341,8 @@ func ValidateServiceCatalog(c *ServiceCatalog) error {
 		switch {
 		case r.Name == "" || ruleNames[r.Name]:
 			return catalogInvalid(path+".name", "a default rule has a unique name")
-		case r.ID != "" || r.RootID != "" || len(r.Nodes) > 0 || r.Label != nil || r.Bound != "":
-			return catalogInvalid(path, "a default rule names no ID, root, nodes, label or bound service")
-		case r.Service != "":
-			return catalogInvalid(path+".service", "a default rule names no namespace: it is the service's")
+		case !hasName(r.DisplayName):
+			return catalogInvalid(path+".displayName", "a default rule has a display name")
 		case len(r.Conditions) == 0:
 			return catalogInvalid(path+".conditions", "a default rule has conditions")
 		}
@@ -297,14 +363,12 @@ var (
 // validateDefaultRule checks a default rule as ASN checks a rule when it is
 // created: the item and the fields and tags it reads are declared by the
 // catalog, and the level, handling and conditions are well formed.
-func validateDefaultRule(c *ServiceCatalog, path string, r *EventRule) error {
+func validateDefaultRule(c *ServiceCatalog, path string, r *DefaultRule) error {
 	item := c.Item(r.Item)
 	if item == nil {
 		return catalogInvalid(path+".item", "item "+r.Item+" is not declared")
 	}
 	switch {
-	case r.Devices != "" && r.Devices != EventDevicesAll:
-		return catalogInvalid(path, "a default rule covers every device")
 	case !slices.Contains(eventLevels, r.Level) && r.LevelFrom == nil:
 		return catalogInvalid(path+".level", "level "+r.Level+" is not a level")
 	case r.Level != "" && !slices.Contains(eventLevels, r.Level):

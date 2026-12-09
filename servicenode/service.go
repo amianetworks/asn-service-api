@@ -107,8 +107,12 @@ type ASNService interface {
 	// Idempotent; must return promptly. Any returned error may influence service state.
 	Stop() error
 
-	// Finish releases all resources before the .so is unloaded.
-	// Called once, after Stop(). Any goroutines still running after Finish() returns
-	// and touching service-owned memory cause undefined behavior.
+	// Finish releases all resources of this instance.
+	// Called once per instance, after Stop() when the service was running: when a
+	// reset replaces the instance, and when the Service Node process exits. A
+	// service withdrawn from the node is only stopped, so an instance may stay
+	// initialized for a long time without Finish. Any goroutines still running
+	// after Finish() returns and touching service-owned memory cause undefined
+	// behavior.
 	Finish()
 }

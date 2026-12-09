@@ -134,6 +134,10 @@ type AuditTagValue struct {
 	Names map[string]string // by locale; at least one
 }
 
+// AuditListDepthMax is the deepest record a ListAuditRecords page reaches:
+// Offset + Limit is at most this.
+const AuditListDepthMax = 10000
+
 // AuditTagKeysMax bounds AuditCatalog.TagKeys; AuditTagValuesMax bounds
 // AuditTagKey.Values.
 const (
@@ -185,13 +189,15 @@ type AuditAPI interface {
 	// (the queue is full).
 	WriteAudit(rootID string, event commonapi.AuditEvent) error
 
-	// ListAuditRecords lists the records filter selects, newest first.
-	// page.Limit is 1–500 and page.Offset a multiple of it. A service that
-	// is not super sets Service or Caller (or both) to itself.
+	// ListAuditRecords lists the records filter selects, newest first. A
+	// record list (iam.Page): a page reaches at most record
+	// AuditListDepthMax; a narrower filter reaches older records. A service
+	// that is not super sets Service or Caller (or both) to itself.
 	//
 	// Errors: asn.service.not_super; shared.request.param_invalid
 	// (RootIDs with NetworkID, a range over 92 days, the page; Tags without
-	// Service or with a key it does not declare); asn.network.not_found.
+	// Service or with a key it does not declare); shared.query.page_too_large
+	// (a page past AuditListDepthMax); asn.network.not_found.
 	ListAuditRecords(filter AuditFilter, page iam.Page) (records []*AuditRecord, total int, err error)
 
 	// SummarizeAudit summarizes the records filter selects, with the trend in
