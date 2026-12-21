@@ -23,6 +23,7 @@ import (
 //
 // 10. Groups
 // 11. Accesses
+// 12. Enterprise SSO
 type Instance interface {
 
 	// -------------------------------------------------------------------------
@@ -207,22 +208,31 @@ type Instance interface {
 	// -------------------------------------------------------------------------
 
 	// LoginMethods reports which authentication methods are enabled at runtime.
+	// CredentialSso is listed when SSO is configured for the service and it has at
+	// least one enabled connection; whether a given email can use it is SsoLookup's.
 	LoginMethods() ([]CredentialMethod, error)
 
 	// AuthFlowInit is step 1 of the stateful login flow: pick a credential method and
 	// provide the matching identity, creating the flow. The token material needed to mint
 	// the final token pair is collected up front here.
 	// Fill the identity matching the method's identity kind: username for *_USERNAME_*,
-	// phone for PHONE_*, email for EMAIL_*. Third-party methods (WeChat/Apple/Google) and
-	// Passkey leave all identity fields empty — selecting the method starts the flow.
+	// phone for PHONE_*, email for EMAIL_* and CredentialSso. Third-party methods
+	// (WeChat/Apple/Google) and Passkey leave all identity fields empty — selecting the
+	// method starts the flow.
+	// redirectURI is for CredentialSso only: one of the service's configured SSO redirect
+	// URIs, where the IdP returns the browser; other methods ignore it. The SSO email only
+	// routes to its enterprise connection (see SsoLookup); the account signed in is the
+	// one of the IdP user, who may not be the typed email's. An email whose domain has no
+	// enabled connection fails shared.auth.login_method_not_allowed (meta method=sso).
 	// The returned state is either LoginFlowChallengeRequired (call AuthFlowGetChallenge
-	// next, e.g. to send an OTP or fetch a passkey challenge) or LoginFlowVerifyRequired
-	// (call AuthFlowVerify directly with the proof).
+	// next, e.g. to send an OTP, fetch a passkey challenge or get the SSO authorization
+	// URL) or LoginFlowVerifyRequired (call AuthFlowVerify directly with the proof).
 	AuthFlowInit(
 		device *DeviceInfo, userClaims string, durationAccess, durationRefresh time.Duration,
 		createIfNotExist bool,
 		method CredentialMethod,
 		username string, phone *Phone, email string,
+		redirectURI string,
 	) (state LoginFlowState, flowToken string, err error)
 
 	// AuthFlowGetChallenge is step 2 of the login flow: prepare the verify step. It
@@ -232,6 +242,9 @@ type Instance interface {
 	//   - passkey: returns a WebAuthn challenge (data) to sign and submit via AuthFlowVerify;
 	//     domain is the relying-party domain. The session is recorded on the flow, so it is
 	//     not returned — AuthFlowVerify resolves it from the flow token.
+	//   - SSO: returns the IdP authorization URL (data) to send the browser to; result is
+	//     unset. Calling again replaces it, and only the latest one completes. Keep the flow
+	//     token in the page or app instance that started the flow, never in a URL.
 	// mfaMethod is only used in the MFA phase to pick the factor; in the credential phase
 	// it is ignored.
 	AuthFlowGetChallenge(
@@ -240,18 +253,37 @@ type Instance interface {
 
 	// AuthFlowVerify is step 3 of the login flow: submit the proof matching the flow's
 	// method. Fill the field for the method's proof kind: password for *_PASSWORD, code for
-	// *_CODE, weChat for WeChat, appleIDToken/googleIDToken for Apple/Google, and
-	// data for the passkey assertion. For passkey, the session id and RP domain were captured
-	// by AuthFlowGetChallenge and are resolved from the flow, so they are not re-sent.
+	// *_CODE, weChat for WeChat, appleIDToken/googleIDToken for Apple/Google,
+	// data for the passkey assertion, and sso for the IdP's callback of an SSO flow. For
+	// passkey, the session id and RP domain were captured by AuthFlowGetChallenge and are
+	// resolved from the flow, so they are not re-sent.
 	// On success the returned state is LoginFlowAuthenticated (tokenSet is valid), or
 	// LoginFlowMFAVerify / LoginFlowMFASetup to enter the MFA flow.
+	//
+	// An SSO flow also returns federated, the IdP user signed in, whatever the state; the
+	// MFA steps do not repeat it, so keep it until the login is authenticated. An SSO
+	// login is not MFA-verified: the service's MFA policy applies after it. Hand the
+	// callback only to the page or app instance that started the flow. SSO errors to map
+	// to screens (all also carry meta provider):
+	//   - shared.auth.oauth.denied: the user cancelled or the IdP refused;
+	//   - shared.auth.oauth.email_not_available: the IdP sent no usable email;
+	//   - shared.auth.oauth.code_invalid, shared.request.param_invalid (field state):
+	//     a reused code or a stale callback; restart the sign-in;
+	//   - shared.auth.oauth.token_invalid (meta field): the IdP's ID token failed checks;
+	//   - shared.auth.permission_denied (meta cause guest or subject_changed);
+	//   - shared.account.not_found: no account, and creation is not allowed;
+	//   - shared.auth.login_method_not_allowed (meta method=sso): the connection was
+	//     disabled or deleted meanwhile;
+	//   - shared.request.feature_disabled (field client_secret), shared.dependency.*:
+	//     the organization's sign-in is unavailable.
 	AuthFlowVerify(
 		flowToken string,
 		password, code string,
 		weChatAppID, weChatCode string,
 		appleIDToken, googleIDToken string,
 		data string,
-	) (accountCreated bool, account *Account, state LoginFlowState, tokenSet *TokenSet, flowToken_ string, availableMfaMethods []MfaMethodInfo, availableSetupMethods []MfaType, err error)
+		sso *SsoCallback,
+	) (accountCreated bool, account *Account, state LoginFlowState, tokenSet *TokenSet, flowToken_ string, availableMfaMethods []MfaMethodInfo, availableSetupMethods []MfaType, federated *SsoFederated, err error)
 
 	// AuthFlowResume re-enters the MFA flow when TokenVerify reports that MFA verification
 	// is still needed. Pass the MFA-unverified access token; it returns a result with
@@ -508,4 +540,136 @@ type Instance interface {
 
 	// AccessRevokeFromGroup revokes the named access rules from the group.
 	AccessRevokeFromGroup(groupName string, accesses []string) error
+
+	// -------------------------------------------------------------------------
+	// Enterprise SSO
+	// Staff of a customer sign in with their company's identity provider (IdP);
+	// the types and terms are in sso.go. Connections belong to the calling
+	// service: another service's connection is shared.resource.not_found.
+	// When SSO is not configured for the service in IAM, every method below
+	// fails shared.request.feature_disabled.
+	//
+	// The service owns the pages of the IdP round trip (its redirect URIs, as
+	// configured in IAM), the login and admin UI, who may manage a connection,
+	// and what a connection means to it (keep that mapping in the service's
+	// own store, keyed by connection ID; Metadata is not for concurrent
+	// read-modify-write). IAM automates no product membership: the service
+	// joins and removes members itself, from SsoFederated and SsoIdentityList.
+	//
+	// Login: SsoLookup(email) -> AuthFlowInit(CredentialSso, email,
+	// redirectURI) -> AuthFlowGetChallenge (authorization URL) -> browser at
+	// the IdP -> AuthFlowVerify(sso callback).
+	//
+	// Connect an organization, one of:
+	//   - entra through the platform app: SsoConnectionSetupInit(create) ->
+	//     SsoConnectionSetupAuthorize -> browser -> SsoConnectionSetupComplete
+	//     (code; returns Consent) -> signer confirms -> browser to NextURL ->
+	//     SsoConnectionSetupComplete (consent; returns Completed);
+	//   - an own app or oidc: SsoConnectionCreate -> a test setup, which binds
+	//     the connection when the signer proves administrative control.
+	// Then SsoDomainAdd / SsoDomainVerify for domains the IdP did not report,
+	// a test setup, and SsoConnectionUpdate(Status enabled).
+	//
+	// Setups. The setup token is a bearer secret the service may put in a link
+	// for the customer's IT administrator. The call that completes a setup
+	// writes at once, so for every purpose the service:
+	//   - shows the signer what completion will do (which IdP tenant or issuer,
+	//     for which product object, started by whom) and completes only on the
+	//     signer's confirmation; a declined setup is never completed;
+	//   - accepts that confirmation only from the browser tab that received the
+	//     IdP's response, with its code and state, never keyed by the setup
+	//     token alone (the starter holds it too);
+	//   - calls SsoConnectionSetupAuthorize only on the signer's action, never
+	//     on page load;
+	//   - serves its callback and confirmation pages with framing refused,
+	//     Referrer-Policy no-referrer and no third-party scripts.
+	// -------------------------------------------------------------------------
+
+	// SsoConnectionCreate creates an unbound own-app connection, disabled. Bind
+	// it with a test setup (SsoConnectionSetupInit with SsoSetupTest).
+	SsoConnectionCreate(connection SsoConnectionCreate) (*SsoConnection, error)
+
+	// SsoConnectionUpdate changes the non-nil fields. An immutable field fails
+	// shared.request.param_invalid; enabling an unbound connection fails
+	// shared.resource.state_invalid.
+	SsoConnectionUpdate(connectionID string, update SsoConnectionUpdate) (*SsoConnection, error)
+
+	// SsoConnectionDelete deletes the connection. Federated identities stay, so a
+	// connection created later for the same tenant finds the same accounts.
+	SsoConnectionDelete(connectionID string) error
+
+	// SsoConnectionGet returns the connection.
+	SsoConnectionGet(connectionID string) (*SsoConnection, error)
+
+	// SsoConnectionList returns every connection of the calling service.
+	SsoConnectionList() ([]*SsoConnection, error)
+
+	// SsoConnectionValidate fetches the issuer's discovery document and keys with
+	// the connection's settings. It proves neither the client secret nor control
+	// of the tenant; a test setup does.
+	SsoConnectionValidate(connectionID string) (SsoValidation, error)
+
+	// SsoConnectionSetupInit stores a setup flow and returns its token, a bearer
+	// secret, and when it expires (IAM's sso.setup_ttl, 7 days by default).
+	// An unknown or expired token fails shared.resource.not_found.
+	SsoConnectionSetupInit(init SsoSetupInit) (setupToken string, expireAt time.Time, err error)
+
+	// SsoConnectionSetupAuthorize returns the authorization URL to send the
+	// signer's browser to; only the latest URL completes. On a flow waiting for
+	// consent it starts over.
+	SsoConnectionSetupAuthorize(setupToken string) (url string, err error)
+
+	// SsoConnectionSetupComplete takes the IdP's callback (see SsoSetupCallback)
+	// and returns exactly one of Consent, Completed or Test. An entra create or
+	// refresh takes two calls: the code (writes nothing, returns Consent), then
+	// the consent return (writes, returns Completed). A flow allows five failed
+	// completions.
+	SsoConnectionSetupComplete(setupToken string, callback SsoSetupCallback) (*SsoSetupResult, error)
+
+	// SsoDomainAdd adds a domain to the bound connection's tenant as pending, or
+	// returns the pending entry, with the TXT record to publish. On a domain
+	// already proven it records a re-proof. A public mail domain fails
+	// shared.request.param_invalid; a tenant holds at most 100 domains.
+	SsoDomainAdd(connectionID, domain string) (*SsoDomainProof, error)
+
+	// SsoDomainVerify proves a pending domain by its TXT record. A domain proven
+	// for another tenant moves here; movedFrom names that tenant. No matching
+	// record fails shared.request.param_invalid (meta cause=txt_not_found).
+	SsoDomainVerify(connectionID, domain string) (verified SsoDomain, movedFrom *SsoTenantRef, err error)
+
+	// SsoDomainRemove removes a domain from the tenant. When a bound connection
+	// of another service also uses the tenant, it fails shared.resource.in_use.
+	SsoDomainRemove(connectionID, domain string) error
+
+	// SsoLookup says whether the email's domain has an enabled connection in the
+	// calling service. The answer depends only on the domain.
+	SsoLookup(email string) (SsoLookupResult, error)
+
+	// SsoIdentityList lists the accounts of the calling service holding an
+	// identity of the bound connection's tenant, by LastLoginAt then account ID;
+	// a configuration list (the zero Page selects every row). lastLoginBefore,
+	// unless zero, keeps the rows last signed in through SSO strictly before it:
+	// members who stopped signing in. A session refresh never re-runs SSO, and a
+	// login by another method does not count, so choose a threshold above the
+	// refresh lifetime of SSO logins.
+	SsoIdentityList(connectionID string, page Page, lastLoginBefore time.Time) (rows []SsoIdentityRow, total int, err error)
+
+	// AccountSsoIdentityUnbind removes a federated identity from an account. The
+	// calling service needs a bound connection to the identity's tenant (else
+	// shared.resource.not_found); the account need not be in the calling
+	// service, because the identity belongs to the tenant. Removing the
+	// account's last login method in any of its services fails
+	// shared.account.cannot_delete_last_login. A service admin
+	// (Account.ServiceAdmin) belongs to ASN: shared.auth.permission_denied.
+	AccountSsoIdentityUnbind(accountID, issuer, subject string) error
+
+	// SsoEmailRelease offboards someone who left: it clears the email from the
+	// account holding it and removes the account's identities of the bound
+	// connection's tenant, in every service the account is in, so the next SSO
+	// login of a successor creates a fresh account. The email's domain must be
+	// proven for the tenant (else shared.request.param_invalid). No account
+	// holding the email is success; an account left without a login method
+	// stays until deleted. An email held by a service admin
+	// (Account.ServiceAdmin) fails shared.auth.permission_denied.
+	SsoEmailRelease(connectionID, email string) error
 }

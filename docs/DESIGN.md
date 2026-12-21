@@ -448,17 +448,67 @@ Obtained via `ASNController.GetIAM()`. Full API: `iam/api.go`.
 
 ### Authentication Flow
 
-All `LoginOrCreate*` and `AccountPasskeyAuth` return `(account, needMfa, tokenSet, err)`.  
-When `needMfa == true`, `tokenSet` is a pre-MFA token; call `MFALoginVerify()` to fully authorize the session.
+Every login is one stateful flow, whatever the credential:
+`AuthFlowInit` → (optional) `AuthFlowGetChallenge` → `AuthFlowVerify`. When
+`AuthFlowVerify` returns `LoginFlowMFAVerify` or `LoginFlowMFASetup`, the
+login continues with `AuthFlowMfaVerify` or `AuthFlowMfaSetupInitiate` →
+`AuthFlowMfaSetupConfirm`; `AuthFlowResume` re-enters MFA from an
+MFA-unverified access token (`TokenVerify` reports `mfaNeeded`).
 
 ### Multi-Step Flows
 
 | Flow | Steps |
 |---|---|
+| Password / code login | `AuthFlowInit` → (`AuthFlowGetChallenge` sends the code) → `AuthFlowVerify` |
+| Passkey login | `AuthFlowInit(CredentialPasskey)` → `AuthFlowGetChallenge` → `AuthFlowVerify(data)` |
+| Enterprise SSO login | `SsoLookup` → `AuthFlowInit(CredentialSso, email, redirectURI)` → `AuthFlowGetChallenge` (authorization URL) → IdP → `AuthFlowVerify(sso)` |
+| Password recovery / change | `AccountPasswordFlowInit` → (`AccountPasswordFlowSendCode`) → `AccountPasswordFlowVerify` → `AccountPasswordFlowComplete` |
+| Session hand-off | `SessionDelegateCreate` → `SessionDelegateRedeem` on the second device |
 | TOTP enrollment | `TotpBind` → `TotpBindConfirm` |
 | Passkey registration | `AccountPasskeyBindChallengeGet` → `AccountPasskeyBind` |
-| Passkey login | `AccountPasskeyLoginChallengeGet` → `AccountPasskeyAuth` |
-| Phone/Email OTP | `AccountPhoneSend` / `AccountEmailSend` → `LoginOrCreate*` or `MFALoginVerify` |
+| SSO setup | `SsoConnectionSetupInit` → `SsoConnectionSetupAuthorize` → IdP → `SsoConnectionSetupComplete` (entra create / refresh: twice, around the admin consent) |
+
+### Enterprise SSO
+
+Staff of a customer sign in with their company's identity provider (Microsoft
+Entra ID, or any OIDC IdP). IAM runs the protocol and keeps every secret; the
+service owns its callback pages, its UI and what a connection means to it.
+
+- **Terms.** An *IdP tenant* is one organization in one IdP, shared by every
+  service, with the email domains proven to belong to it (by the IdP at setup
+  or by a DNS TXT record). A *connection* enables one tenant in the calling
+  service; it is inert until *bound* by a sign-in that proves control of the
+  tenant, and routes the tenant's proven domains once enabled. A *federated
+  identity* is the IdP's `(Issuer, Subject)` of one user, held by at most one
+  account; `Account.FederatedIdentities` lists those of tenants bound in the
+  calling service.
+- **Enablement.** SSO works for a service only when IAM's `iam.yml` has
+  `sso.services.<service>` (its redirect URIs and, for one-click Entra setup,
+  platform apps) and unique emails. Otherwise every `Sso*` method fails
+  `shared.request.feature_disabled` and `LoginMethods` omits
+  `CredentialSso`; other logins are unaffected.
+- **Login.** The typed email only routes to the connection: the account
+  signed in is the IdP user's, so show the account actually signed in.
+  `AuthFlowVerify` returns `SsoFederated` (connection, subject, `Linked`,
+  `SubjectChanged`) on the call that completes the SSO credential; keep it
+  until the login is `LoginFlowAuthenticated` and act on it then. An SSO login
+  is not MFA-verified; the service's MFA policy applies. The flow token stays
+  in the page or app that started the flow, never in a URL, and the callback
+  (`code`, `state`) goes back only to that page or app; a desktop app receives
+  it from a relay page over loopback or a claimed https link, never a custom
+  scheme.
+- **Setups.** The call that completes a setup writes at once, so the service
+  completes only on the signer's confirmation, taken in the browser tab that
+  received the IdP's response, never keyed by the setup token alone; it calls
+  `SsoConnectionSetupAuthorize` only on the signer's action. `AdminVerified`
+  of a test is evidence, not approval.
+- **Membership.** IAM joins and removes nobody from the service's own
+  structures. The service maps connection IDs to its objects in its own
+  store, joins on `SsoFederated`, finds leavers with `SsoIdentityList`
+  (`lastLoginBefore`), and offboards with `SsoEmailRelease`.
+- **Accounts ASN owns.** `AccountSsoIdentityUnbind` and `SsoEmailRelease`
+  act across services; both refuse a service admin (`Account.ServiceAdmin`)
+  with `shared.auth.permission_denied`.
 
 ### Group → Access Model
 

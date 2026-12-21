@@ -108,6 +108,54 @@ It rejects anything but `vX.Y.0` and a tag that already exists.
 v27.0.0 is not used: its `NotifyOnClose` value did not match the framework.
 Target v27.3.0.
 
+## Moving from v27.10 to v27.11
+
+IAM adds enterprise SSO (IAM v27.4). Every service rebuilds; services that
+call `AuthFlowInit` or `AuthFlowVerify` change those calls even if they do not
+use SSO.
+
+- **Login calls.** `AuthFlowInit` takes `redirectURI` after `email`, and
+  `AuthFlowVerify` takes `sso *iam.SsoCallback` after `data` and returns
+  `federated *iam.SsoFederated` before `err`. Other methods pass `""` and
+  `nil`:
+
+  ```go
+  state, flowToken, err := iamInst.AuthFlowInit(device, claims, access, refresh,
+      false, iam.CredentialEmailPassword, "", nil, email, "")
+  created, account, state, tokens, next, mfa, setup, _, err := iamInst.AuthFlowVerify(
+      flowToken, password, "", "", "", "", "", "", nil)
+  ```
+
+- **SSO login.** Ask for the email first; offer SSO when `SsoLookup` says it
+  is available (first when `Enforced`, always with a way to other methods):
+
+  ```go
+  look, err := iamInst.SsoLookup(email)
+  if err == nil && look.Available {
+      _, flowToken, err := iamInst.AuthFlowInit(device, claims, access, refresh,
+          true, iam.CredentialSso, "", nil, email, callbackURL)
+      _, _, _, authURL, err := iamInst.AuthFlowGetChallenge(flowToken, "", "")
+      // keep flowToken in the page / app; send the browser to authURL
+  }
+  // on the callback page, from the same page or app:
+  _, account, state, tokens, next, mfa, setup, fed, err := iamInst.AuthFlowVerify(
+      flowToken, "", "", "", "", "", "", "",
+      &iam.SsoCallback{Code: q.Get("code"), State: q.Get("state"),
+          Error: q.Get("error"), ErrorDescription: q.Get("error_description")})
+  // keep fed until state is LoginFlowAuthenticated, then join by fed.ConnectionID
+  ```
+
+  `callbackURL` must be one of the service's SSO redirect URIs in IAM's
+  `iam.yml`; until IAM has `sso.services.<service>`, the `Sso*` methods
+  fail `shared.request.feature_disabled`.
+- **Administration.** `SsoConnection*`, `SsoDomain*`, `SsoIdentityList`,
+  `AccountSsoIdentityUnbind` and `SsoEmailRelease` manage the calling
+  service's connections (DESIGN.md §10, `iam/api.go`). Complete a setup only
+  on the signer's confirmation, in the tab that received the IdP's response.
+- **Accounts.** `Account.FederatedIdentities` lists the SSO identities of
+  tenants bound in the calling service; `CredentialSso` may appear in
+  `LoginMethods`.
+
 ## Moving from v27.9 to v27.10
 
 Accounts, paging, nodes and the event catalog change; every service

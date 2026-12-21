@@ -45,6 +45,9 @@ const (
 	CredentialApple            CredentialMethod = "apple"
 	CredentialGoogle           CredentialMethod = "google"
 	CredentialPasskey          CredentialMethod = "passkey"
+	// CredentialSso is enterprise SSO: the email and redirect URI at
+	// AuthFlowInit, the IdP's callback at AuthFlowVerify.
+	CredentialSso CredentialMethod = "sso"
 )
 
 // PasswordVerifyMethod is the proof a user supplies during the password flow.
@@ -135,6 +138,10 @@ type Account struct {
 	Google     *AccountGoogleInfo
 	Passkeys   []AccountPasskey
 	MfaEnabled bool
+
+	// FederatedIdentities are the account's enterprise SSO identities whose
+	// tenant has a bound connection in the calling service.
+	FederatedIdentities []FederatedIdentity
 
 	// ServiceAdmin is true for accounts managed by ASN Controller rather than by the service itself.
 	// The service cannot create, delete, or modify these accounts, but must grant them full access.
