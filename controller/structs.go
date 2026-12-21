@@ -1,4 +1,4 @@
-// Copyright 2026 Amiasys Corporation and/or its affiliates. All rights reserved.
+// Copyright 2027 Amiasys Corporation and/or its affiliates. All rights reserved.
 
 package capi
 
@@ -110,9 +110,9 @@ type ServiceInfo struct {
 	// UpgradeAvailable is true when UpgradeNode would answer HostActionTask
 	// or HostActionScript now: the node is not above the controller's version
 	// window, no other service blocks it, and a version the controller serves
-	// for asnsn or the calling service's deb is newer than the one the node
-	// last registered. Computed when read; no event announces a change of it
-	// alone, so read it when deciding which actions to offer.
+	// for asnsn or the calling service's deb differs from the one the node
+	// last registered, older or newer. Computed when read; no event announces
+	// a change of it alone, so read it when deciding which actions to offer.
 	UpgradeAvailable bool
 
 	// PendingTask is the calling service's queued change on the node that is

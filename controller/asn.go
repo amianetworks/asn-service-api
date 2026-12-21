@@ -1,4 +1,4 @@
-// Copyright 2026 Amiasys Corporation and/or its affiliates. All rights reserved.
+// Copyright 2027 Amiasys Corporation and/or its affiliates. All rights reserved.
 
 package capi
 
@@ -581,8 +581,9 @@ type ASNController interface {
 	// redeem, since the service is no longer on the node.
 	DeleteNode(req DeleteNodeRequest) (*DeleteNodeResult, error)
 
-	// UpgradeNode upgrades asnsn and the calling service's deb on the node to
-	// the versions this controller serves, from the configured APT sources.
+	// UpgradeNode moves asnsn and the calling service's deb on the node to
+	// the versions this controller serves, from the configured APT sources:
+	// up, or down when the node runs a newer version.
 	// The node restarts asnsn, which restarts every service on it, and
 	// registers again on the new versions. A node below the controller's
 	// version window leaves Maintenance on success. tokenTTLSeconds is the
@@ -596,11 +597,11 @@ type ASNController interface {
 	//     version window (an install script cannot help either);
 	//   - asn.node.upgrade_blocked: other services on the node must move to a
 	//     new line with it; an ASN operator upgrades the whole node;
-	//   - HostActionNone: no version the controller serves for asnsn or the
-	//     calling service's deb is newer than the one the node last
-	//     registered;
+	//   - HostActionNone: the node last registered the versions the
+	//     controller serves for asnsn and the calling service's deb;
 	//   - HostActionScript: the node does not run node tasks; an install
-	//     token (ScriptKindInstall), which installs or upgrades;
+	//     token (ScriptKindInstall), which installs or moves the packages to
+	//     the served versions;
 	//   - HostActionTask, queued with PendingReasonOffline: the node is not
 	//     connected; the upgrade is sent when it registers;
 	//   - HostActionTask, queued with PendingReasonBusy: a node task is in
@@ -610,18 +611,20 @@ type ASNController interface {
 	// A queued upgrade is the calling service's own entry: it never replaces
 	// and is never replaced by its queued install, and is sent after that
 	// install ended and the node registered again. A call while it is queued
-	// returns it. Before it is sent it is checked again: with nothing newer
-	// it ends OK without a TaskID, refused it ends Failed without a TaskID,
-	// in LastRequest. It has no withdraw call; DeleteNode drops it.
+	// returns it. Before it is sent it is checked again: with nothing to
+	// change it ends OK without a TaskID, refused it ends Failed without a
+	// TaskID, in LastRequest. It has no withdraw call; DeleteNode drops it.
 	UpgradeNode(nodeID string, tokenTTLSeconds int64) (*HostResult, error)
 
 	// SetNodeAutoUpgrade turns automatic upgrade of the node on or off. With it
 	// on, whenever the node is inside the controller's version window or below
-	// it (whatever its line; never above it) and asnsn or any service deb on it is older than
-	// this controller serves, the controller upgrades the whole node: asnsn
-	// restarts, and so does every service on the node, including other services'. Upgrades start as soon as the controller
-	// restarts with newer builds, a few nodes at a time, and also right after an
-	// install on a node that is behind (a second restart). One attempt is made
+	// it (whatever its line; never above it) and asnsn or any service deb on
+	// it is at another version than this controller serves, older or newer,
+	// the controller moves the whole node to the served versions: asnsn
+	// restarts, and so does every service on the node, including other
+	// services'. Upgrades start as soon as the controller restarts with other
+	// builds, a few nodes at a time, and also right after an install on a node
+	// off the served versions (a second restart). One attempt is made
 	// per target version set; after a failure the node is held
 	// (Node.AutoUpgradeHeld) until the target changes or the switch is turned
 	// off and on again. Setting the value the node already has changes nothing.

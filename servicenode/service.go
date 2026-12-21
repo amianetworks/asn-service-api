@@ -1,4 +1,4 @@
-// Copyright 2026 Amiasys Corporation and/or its affiliates. All rights reserved.
+// Copyright 2027 Amiasys Corporation and/or its affiliates. All rights reserved.
 
 package snapi
 
@@ -30,7 +30,10 @@ type ASNService interface {
 	StaticResource() StaticResource
 
 	// Init initializes the service.
-	// Called once after .so load, before Start(). Not re-entrant.
+	// Called once per instance, before Start(): after .so load, and on a reset
+	// for the new instance NewASNService returns. A reset does not reload the
+	// .so, so package-level state survives it; Init must work when called again
+	// in the same process after Finish(). Not re-entrant.
 	// All Init* calls on asnServiceNode must occur here — they are one-shot.
 	// No background goroutines; defer to Start().
 	// Failure leaves the service in ServiceStateUninitialized.

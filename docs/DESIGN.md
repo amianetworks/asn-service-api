@@ -179,7 +179,7 @@ stateDiagram-v2
 
     Initialized --> Unavailable : cluster registration fail
     Initialized --> Configuring : StartService
-    Initialized --> Uninitialized : ResetService
+    Initialized --> Uninitialized : ResetService (new instance)
 
     Malfunctioning --> Configuring : StartService
 
@@ -192,8 +192,11 @@ stateDiagram-v2
     Running --> Initialized : StopService, or connection fail with auto-stop yes
     Running --> Malfunctioning : runtimeErrChan, ops fail, or connection fail with auto-stop no
 
-    Malfunctioning --> Initialized : StopService or ResetService succeeds
-    Malfunctioning --> Malfunctioning : StopService or ResetService fails
+    Malfunctioning --> Initialized : StopService succeeds
+    Malfunctioning --> Malfunctioning : StopService fails
+    Configuring --> Uninitialized : ResetService (new instance)
+    Running --> Uninitialized : ResetService (new instance)
+    Malfunctioning --> Uninitialized : ResetService (new instance)
 ```
 
 **`Init()` is triggered automatically** by the framework after `.so` load. `Uninitialized` is a stable state only when `Init()` fails — `Init()` failure does **not** produce `Malfunctioning`; the service stays retryable via `ResetService`.
@@ -206,7 +209,7 @@ stateDiagram-v2
 - `auto-stop=yes` — service cleanly stops → `INITIALIZED` (ready to restart on reconnection)
 - `auto-stop=no` — service stays running; errors eventually surface via `runtimeErrChan` → `Malfunctioning`
 
-**Reset (full reload)**: Unloads and reloads the service including a fresh `Init()`. The service briefly passes through `Uninitialized` then auto-transitions to `Initialized`.
+**Reset (new instance, no reload)**: The framework calls `Stop()` if the service is up, then `Finish()`, then takes a new instance from `NewASNService()` and calls its `Init()`. When the service is auto-started and has a config, it calls `Start()` as well. The result is `Initialized` (or `Running` / `Malfunctioning` after the auto-start), or `Uninitialized` if `Init()` fails. The `.so` is **not** reloaded: Go cannot unload or reload a loaded plugin, so the package-level state of the service (package variables, `init()` side effects, registrations made at package level) stays as the previous instance left it. A `.so` replaced on disk takes effect only at the next Service Node start. `Init()` must therefore work when called again in the same process after `Finish()`.
 
 #### Per-State Capabilities
 
@@ -218,7 +221,7 @@ The table below answers: *when the service is in state X, which framework operat
 | `DeleteNode` (unload) | ✓ | ✓ | ✓ | ✓ (stops first) | ✓ (stops first) | ✓ (stops first) |
 | `StartService` | — | — | ✓ | — | — | ✓ |
 | `StopService` | — | — | — | ✓ | ✓ | ✓ |
-| `ResetService` (full reload) | — | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `ResetService` (new instance) | — | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `StartService` with updated config (hot-reload) | — | — | — | ✓ | ✓ | ✓ |
 | `SendServiceOps` / `ApplyServiceOps` | ✗ | ✗ | ✗ | ✗ | **✓ only** | ✗ |
 | `AddConfigOps` | ✗ | ✗ | ✗ | ✗ | **✓ only** | ✗ |
@@ -250,9 +253,9 @@ The table below answers: *when the service is in state X, which framework operat
 | `Running` | `Initialized` | Connection fail with `auto-stop=yes` (service cleanly stopped) |
 | `Configuring` | `Initialized` | `StopService` succeeds |
 | `Running` | `Initialized` | `StopService` succeeds |
-| `Malfunctioning` | `Initialized` | `StopService` or `ResetService` succeeds |
-| `Malfunctioning` | `Malfunctioning` | `StopService` or `ResetService` fails (stays) |
-| `Initialized` | `Uninitialized` | `ResetService` (full reload): `Stop` → `Finish` → reload `.so` → `Init()` |
+| `Malfunctioning` | `Initialized` | `StopService` succeeds |
+| `Malfunctioning` | `Malfunctioning` | `StopService` fails (stays) |
+| Any loaded state | `Uninitialized` | `ResetService`: `Stop()` if up → `Finish()` → new instance from `NewASNService()` (no `.so` reload) → `Init()`; then `Initialized`, or stays `Uninitialized` if `Init()` fails; auto-start follows as after load |
 | Any | `Unavailable` | `DeleteNode` (unload) |
 
 #### `ErrRestartNeeded` Semantics

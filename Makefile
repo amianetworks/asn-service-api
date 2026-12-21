@@ -1,4 +1,4 @@
-# Copyright 2026 Amiasys Corporation and/or its affiliates. All rights reserved.
+# Copyright 2027 Amiasys Corporation and/or its affiliates. All rights reserved.
 
 PACKAGE := asn-service-api/v27
 .PHONY: code-inspect check-tag
