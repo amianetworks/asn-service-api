@@ -13,8 +13,10 @@ import (
 // AuditFilter selects audit records; set conditions must all match, a list
 // matches any of its values.
 type AuditFilter struct {
-	Service string // namespace acted on; "asn" for framework data
-	Caller  string // calling service; "asn" for ASN Web and ASN itself
+	// Services selects whose records: "asn" for ASN's operations, on a
+	// service too; else the services that wrote them.
+	Services []string
+	Callers  []string // calling services; "asn" for ASN Web and ASN itself
 
 	RootIDs           []string // roots or commonapi.PlatformScope
 	NetworkID         string   // a network that is not a root: records of its nodes now
@@ -27,7 +29,7 @@ type AuditFilter struct {
 	// recorded when the record was written; exact match.
 	Usernames []string
 	// EventTypes, Operations and ObjectTypes are names and codes of one
-	// service's audit catalog: they need Service.
+	// service's audit catalog: they need exactly one service in Services.
 	EventTypes  []string
 	Operations  []int64
 	Results     []commonapi.AuditResult
@@ -35,14 +37,14 @@ type AuditFilter struct {
 	ObjectTypes []string
 	ObjectIDs   []string // these objects, as AuditRecord.ObjectID
 
-	// DeviceID selects the records of one device (AuditEvent.DeviceID).
-	DeviceID string
+	// DeviceIDs selects the records of these devices (AuditEvent.DeviceID).
+	DeviceIDs []string
 
 	// Tags select by a service's own dimensions: a key matches any of its
 	// values, and every key must match; a key with no values sets no
-	// condition. Tags need Service, and every key must be one that service
-	// declares in AuditCatalog.TagKeys; Service, Caller, RootID and NodeID
-	// are refused here (they have their own fields).
+	// condition. Tags need exactly one service in Services, and every key must
+	// be one that service declares in AuditCatalog.TagKeys; Service, Caller,
+	// RootID and NodeID are refused here (they have their own fields).
 	Tags map[string][]string
 
 	Start time.Time // [Start, Stop), both required, at most 92 days
@@ -94,9 +96,10 @@ type AuditSummary struct {
 	TopAlarmSubjects    []AuditSubjectCount
 	ByService           map[string]AuditCount
 	ByCaller            map[string]AuditCount
-	// ByTag counts, when the filter sets Service, the records of each value
-	// of each key that service declares in AuditCatalog.TagKeys; records
-	// without the key are not counted under it. Empty without Service.
+	// ByTag counts, when the filter names exactly one service in Services,
+	// the records of each value of each key that service declares in
+	// AuditCatalog.TagKeys; records without the key are not counted under
+	// it. Empty otherwise.
 	ByTag map[string]map[string]AuditCount
 	Trend []AuditTrendBucket
 }
@@ -192,11 +195,13 @@ type AuditAPI interface {
 	// ListAuditRecords lists the records filter selects, newest first. A
 	// record list (iam.Page): a page reaches at most record
 	// AuditListDepthMax; a narrower filter reaches older records. A service
-	// that is not super sets Service or Caller (or both) to itself.
+	// that is not super names itself, and no other service, in Services or in
+	// Callers (or in both).
 	//
 	// Errors: asn.service.not_super; shared.request.param_invalid
-	// (RootIDs with NetworkID, a range over 92 days, the page; Tags without
-	// Service or with a key it does not declare); shared.query.page_too_large
+	// (RootIDs with NetworkID, a range over 92 days, the page; EventTypes,
+	// Operations, ObjectTypes or Tags without exactly one service in
+	// Services; a tag key it does not declare); shared.query.page_too_large
 	// (a page past AuditListDepthMax); asn.network.not_found.
 	ListAuditRecords(filter AuditFilter, page iam.Page) (records []*AuditRecord, total int, err error)
 

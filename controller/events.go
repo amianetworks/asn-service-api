@@ -28,8 +28,11 @@ import (
 // namespaces by Services: nil or empty is the caller's own, an element ""
 // or the caller's name is its own, and repeats are dropped; a namespace the
 // caller cannot read is asn.event.namespace. The namespaces are sorted,
-// paged and counted as one list. ListDeliveries reads one namespace
-// (DeliveryFilter.Service).
+// paged and counted as one list. ListDeliveries reads namespaces the same
+// way.
+//
+// In a filter, a list matches any of its values, an empty one sets no
+// condition (Services aside), and conditions that are set must all match.
 //
 // A reference to a label, node, event rule or contact group is a Ref: a
 // write reads its ID only; a read sets Name to the object's name now, empty
@@ -192,10 +195,10 @@ type EventRule struct {
 type EventRuleFilter struct {
 	Services []string // namespaces; see the package comment
 	RootID   string   // a root, or commonapi.PlatformScope; required
-	Keyword  string   // the name contains it, case-insensitive
+	Keyword  string   // the name, or a display name in any language, contains it, case-insensitive
 	Enable   *bool
 	Items    []string // rules on these data items, named as EventRule.Item
-	NodeID   string   // rules whose devices include the node: all, its labels, or listed
+	NodeIDs  []string // rules whose devices include any of these nodes: all, a node's labels, or listed
 	// Levels selects the rules of a fixed Level among them; a rule whose
 	// level comes from its data (LevelFrom) matches none.
 	Levels  []string
@@ -241,14 +244,17 @@ type IncidentFilter struct {
 	RootID            string   // a root, or commonapi.PlatformScope; or NetworkID
 	NetworkID         string   // a network: incidents of its nodes now; or RootID
 	IncludeSubnetwork bool
-	RuleID            string
+	RuleIDs           []string // incidents of these event rules
 	Levels            []string
 	States            []string  // any of IncidentOpen, IncidentClosed, IncidentRecorded
 	IDs               []string  // these incidents; at most 1000
 	Start, Stop       time.Time // when they started
 	NodeIDs           []string  // incidents of these nodes
 	Items             []string  // incidents of rules on these data items, named as EventRule.Item
-	Keyword           string    // the rule name contains it, case-insensitive
+	// Keyword is contained, case-insensitive, in the rule's name or in one of
+	// its display names in any language, as they were when the incident
+	// started.
+	Keyword string
 }
 
 // Notify rule fields.
@@ -290,11 +296,11 @@ type NotifyRule struct {
 
 // NotifyRuleFilter selects notify rules.
 type NotifyRuleFilter struct {
-	Services       []string // namespaces; see the package comment
-	RootID         string   // a root, or commonapi.PlatformScope; required
-	Keyword        string   // the name contains it, case-insensitive
-	Enable         *bool
-	ContactGroupID string // the rules mailing this group
+	Services        []string // namespaces; see the package comment
+	RootID          string   // a root, or commonapi.PlatformScope; required
+	Keyword         string   // the name contains it, case-insensitive
+	Enable          *bool
+	ContactGroupIDs []string // the rules mailing any of these groups
 }
 
 // ContactGroup is a group of mail recipients: address -> name.
@@ -324,11 +330,11 @@ type ContactGroupFilter struct {
 	Keyword string
 }
 
-// DeliveryFilter selects the sends of notify rules of a namespace and root.
+// DeliveryFilter selects the sends of notify rules of a root.
 type DeliveryFilter struct {
-	Service     string // namespace; the caller when empty
-	RootID      string // a root or commonapi.PlatformScope; required
-	RuleID      string // one notify rule; empty: all
+	Services    []string // namespaces; see the package comment
+	RootID      string   // a root or commonapi.PlatformScope; required
+	RuleIDs     []string // the sends of these notify rules; empty: all
 	Start, Stop time.Time
 }
 
@@ -453,7 +459,7 @@ type EventsAPI interface {
 	DeleteNotifyRule(ruleID string) error
 	SetNotifyRuleEnable(ruleID string, enable bool) error
 	// ListDeliveries lists the sends of the notify rules filter selects,
-	// newest first, in a namespace ListNotifyRules reads. A record list
+	// newest first, in the namespaces ListNotifyRules reads. A record list
 	// (iam.Page): the total is capped at IncidentTotalMax.
 	ListDeliveries(filter DeliveryFilter, page iam.Page) (dispatches []*Dispatch, total int, err error)
 

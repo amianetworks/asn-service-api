@@ -108,6 +108,48 @@ It rejects anything but `vX.Y.0` and a tag that already exists.
 v27.0.0 is not used: its `NotifyOnClose` value did not match the framework.
 Target v27.3.0.
 
+## Moving from v27.11 to v27.12
+
+The conditions of the event and audit lists take several values. Fields are
+renamed and the old ones removed; a service that sets none of them only
+rebuilds. A list matches any of its values, an empty one sets no condition,
+and conditions that are set must all match.
+
+| Filter | v27.11 | v27.12 |
+|---|---|---|
+| `EventRuleFilter` | `NodeID string` | `NodeIDs []string` |
+| `IncidentFilter` | `RuleID string` | `RuleIDs []string` |
+| `NotifyRuleFilter` | `ContactGroupID string` | `ContactGroupIDs []string` |
+| `DeliveryFilter` | `Service string`, `RuleID string` | `Services []string`, `RuleIDs []string` |
+| `AuditFilter` | `Service string`, `Caller string`, `DeviceID string` | `Services []string`, `Callers []string`, `DeviceIDs []string` |
+
+- **Deliveries.** `Services` reads as in the other event lists: empty is the
+  caller's own namespace, and an element `""` is too. Only a super service
+  reads another namespace's, as here `asn`:
+
+  ```go
+  sends, total, err := ctl.ListDeliveries(ctl.DeliveryFilter{Services: []string{"", "asn"},
+      RootID: root, RuleIDs: []string{diskRuleID, cpuRuleID}, Start: start, Stop: stop},
+      iam.Page{Limit: 50})
+  ```
+
+- **Audit of several services.** `Services` and `Callers` select the records
+  of any of the services named. `EventTypes`, `Operations`, `ObjectTypes` and
+  `Tags` are names and codes of one service's catalog: they need exactly one
+  service in `Services`, else `shared.request.param_invalid`, with
+  `errMeta.field` `event_types`, `operations`, `object_types` or `tags`. A
+  page does not offer them while several services are chosen.
+  `AuditSummary.ByTag` is empty then. A service that is not super names
+  itself, and no other service, in `Services` or in `Callers`.
+
+  ```go
+  recs, total, err := ctl.ListAuditRecords(ctl.AuditFilter{Services: []string{"asn", self},
+      Callers: []string{self}, RootIDs: []string{root}, Start: start, Stop: stop}, iam.Page{Limit: 50})
+  ```
+
+- **Keyword.** `EventRuleFilter.Keyword` and `IncidentFilter.Keyword` also
+  find a built-in rule by its display names, in any language; no code change.
+
 ## Moving from v27.10 to v27.11
 
 IAM adds enterprise SSO (IAM v27.4). Every service rebuilds; services that
